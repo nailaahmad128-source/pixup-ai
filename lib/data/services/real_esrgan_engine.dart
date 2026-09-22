@@ -220,7 +220,7 @@ class RealESRGANEngine {
         return px.b.toDouble() / 255.0;
       }),
     );
-    return [r, g, b];
+    return [[r, g, b]];
   }
 
   img.Image _outputToImage(List nested, int scale) {
