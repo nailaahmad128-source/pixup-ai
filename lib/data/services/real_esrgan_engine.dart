@@ -1,0 +1,290 @@
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:image/image.dart' as img;
+import 'package:onnxruntime_plus/onnxruntime_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../../core/constants/app_constants.dart';
+import 'ai_enhancement_types.dart';
+
+/// Real-ESRGAN x4 inference engine.
+///
+/// The bundled ONNX model is executed locally with ONNX Runtime. Images are
+/// processed in overlapping tiles so large phone photos do not require one
+/// enormous tensor in memory. The model uses NCHW RGB float32 input in [0, 1]
+/// and returns NCHW RGB output.
+class RealESRGANEngine {
+  RealESRGANEngine._internal();
+
+  static final RealESRGANEngine instance = RealESRGANEngine._internal();
+
+  OrtSession? _session;
+  Future<void>? _loadFuture;
+
+  final _uuid = const Uuid();
+
+  Future<void> _ensureLoaded() => _loadFuture ??= _load();
+
+  Future<void> _load() async {
+    OrtEnv.instance.init();
+    try {
+      final options = OrtSessionOptions();
+      final raw = await rootBundle.load(AppConstants.realEsrganModelAsset);
+      final bytes = raw.buffer.asUint8List();
+      _session = OrtSession.fromBuffer(bytes, options);
+      options.release();
+
+      final inputNames = _session!.inputNames;
+      final outputNames = _session!.outputNames;
+      if (inputNames.isEmpty || outputNames.isEmpty) {
+        throw StateError('Real-ESRGAN model has no inputs or outputs.');
+      }
+      print('PIXUP REAL-ESRGAN LOADED: ${inputNames.first} -> ${outputNames.first}');
+    } catch (e) {
+      _loadFuture = null;
+      throw StateError('Failed to load Real-ESRGAN ONNX model: $e');
+    }
+  }
+
+  void dispose() {
+    _session?.release();
+    _session = null;
+    _loadFuture = null;
+    try {
+      OrtEnv.instance.release();
+    } catch (_) {}
+  }
+
+  Future<File> enhance(
+    File inputFile, {
+    ProgressCallback? onProgress,
+  }) async {
+    final bytes = await inputFile.readAsBytes();
+    var source = img.decodeImage(bytes);
+    if (source == null) {
+      throw const FormatException('Could not decode the selected image.');
+    }
+
+    // EXIF orientation is baked into the decoded pixels where supported.
+    final longest = max(source.width, source.height);
+    if (longest > AppConstants.realEsrganMaxInputDimension) {
+      final ratio = AppConstants.realEsrganMaxInputDimension / longest;
+      source = img.copyResize(
+        source,
+        width: max(1, (source.width * ratio).round()),
+        height: max(1, (source.height * ratio).round()),
+        interpolation: img.Interpolation.cubic,
+      );
+    }
+
+    final result = await upscale(source, onProgress: onProgress);
+    final dir = await getApplicationDocumentsDirectory();
+    final enhancedDir = Directory(p.join(dir.path, 'enhanced'));
+    await enhancedDir.create(recursive: true);
+
+    final out = File(p.join(
+      enhancedDir.path,
+      '${_uuid.v4()}_enhanced.png',
+    ));
+    await out.writeAsBytes(img.encodePng(result), flush: true);
+    onProgress?.call(1.0);
+    return out;
+  }
+
+  Future<img.Image> upscale(
+    img.Image source, {
+    ProgressCallback? onProgress,
+  }) async {
+    await _ensureLoaded();
+    final session = _session!;
+
+    final tileSize = AppConstants.realEsrganTileSize;
+    final pad = AppConstants.realEsrganTilePad;
+    const scale = 4;
+
+    final tilesX = (source.width / tileSize).ceil();
+    final tilesY = (source.height / tileSize).ceil();
+    final total = max(1, tilesX * tilesY);
+    var done = 0;
+
+    final output = img.Image(
+      width: source.width * scale,
+      height: source.height * scale,
+    );
+
+    for (var ty = 0; ty < tilesY; ty++) {
+      for (var tx = 0; tx < tilesX; tx++) {
+        final x0 = tx * tileSize;
+        final y0 = ty * tileSize;
+        final w = min(tileSize, source.width - x0);
+        final h = min(tileSize, source.height - y0);
+
+        final left = min(pad, x0);
+        final top = min(pad, y0);
+        final right = min(pad, source.width - (x0 + w));
+        final bottom = min(pad, source.height - (y0 + h));
+        final tileW = w + left + right;
+        final tileH = h + top + bottom;
+
+        // The dynamic Real-ESRGAN ONNX export accepts arbitrary H/W, so the
+        // tile can keep its native dimensions and the overlap is cropped from
+        // the result before compositing.
+        final input = _toNchw(source, x0 - left, y0 - top, tileW, tileH);
+        final inputValue = OrtValueTensor.createTensorWithDataList(
+          input,
+          [1, 3, tileH, tileW],
+        );
+        final runOptions = OrtRunOptions();
+
+        List<OrtValue?>? outputs;
+        try {
+          outputs = await session.runAsync(
+            runOptions,
+            {_session!.inputNames.first: inputValue},
+          );
+        } finally {
+          inputValue.release();
+          runOptions.release();
+        }
+
+        if (outputs == null || outputs.isEmpty || outputs.first == null) {
+          for (final value in outputs ?? const <OrtValue?>[]) {
+            value?.release();
+          }
+          throw StateError('Real-ESRGAN returned no output.');
+        }
+
+        try {
+          final value = outputs.first!;
+          final raw = value.value;
+          final enhanced = _outputToImage(raw as List, scale);
+
+          final cropX = left * scale;
+          final cropY = top * scale;
+          final cropped = img.copyCrop(
+            enhanced,
+            x: cropX,
+            y: cropY,
+            width: w * scale,
+            height: h * scale,
+          );
+          img.compositeImage(
+            output,
+            cropped,
+            dstX: x0 * scale,
+            dstY: y0 * scale,
+          );
+        } finally {
+          for (final value in outputs) {
+            value?.release();
+          }
+        }
+
+        done++;
+        onProgress?.call(done / total);
+      }
+    }
+
+    return output;
+  }
+
+  List<List<List<List<double>>>> _toNchw(
+    img.Image source,
+    int x,
+    int y,
+    int width,
+    int height,
+  ) {
+    final r = List.generate(
+      height,
+      (yy) => List.generate(width, (xx) {
+        final px = source.getPixel(x + xx, y + yy);
+        return px.r.toDouble() / 255.0;
+      }),
+    );
+    final g = List.generate(
+      height,
+      (yy) => List.generate(width, (xx) {
+        final px = source.getPixel(x + xx, y + yy);
+        return px.g.toDouble() / 255.0;
+      }),
+    );
+    final b = List.generate(
+      height,
+      (yy) => List.generate(width, (xx) {
+        final px = source.getPixel(x + xx, y + yy);
+        return px.b.toDouble() / 255.0;
+      }),
+    );
+    return [r, g, b];
+  }
+
+  img.Image _outputToImage(List nested, int scale) {
+    dynamic value = nested;
+    while (value is List && value.length == 1) {
+      value = value[0];
+    }
+    if (value is! List || value.isEmpty) {
+      throw StateError('Invalid Real-ESRGAN output tensor.');
+    }
+
+    // Standard export: [3, H, W]. Also accept [H, W, 3] so the engine is
+    // resilient to another valid Real-ESRGAN ONNX export.
+    final first = value[0];
+    if (first is! List || first.isEmpty) {
+      throw StateError('Unexpected Real-ESRGAN output layout.');
+    }
+
+    final isNchw = value.length == 3 &&
+        first.isNotEmpty &&
+        first[0] is List;
+
+    final result = isNchw
+        ? _fromNchw(value)
+        : _fromNhwc(value);
+
+    if (result.width == 0 || result.height == 0) {
+      throw StateError('Empty Real-ESRGAN output.');
+    }
+    return result;
+  }
+
+  img.Image _fromNchw(List channels) {
+    final height = (channels[0] as List).length;
+    final width = ((channels[0] as List)[0] as List).length;
+    final result = img.Image(width: width, height: height);
+    for (var y = 0; y < height; y++) {
+      final rr = channels[0][y] as List;
+      final gg = channels[1][y] as List;
+      final bb = channels[2][y] as List;
+      for (var x = 0; x < width; x++) {
+        result.setPixelRgb(x, y, _byte(rr[x]), _byte(gg[x]), _byte(bb[x]));
+      }
+    }
+    return result;
+  }
+
+  img.Image _fromNhwc(List rows) {
+    final height = rows.length;
+    final width = (rows[0] as List).length;
+    final result = img.Image(width: width, height: height);
+    for (var y = 0; y < height; y++) {
+      final row = rows[y] as List;
+      for (var x = 0; x < width; x++) {
+        final px = row[x] as List;
+        result.setPixelRgb(x, y, _byte(px[0]), _byte(px[1]), _byte(px[2]));
+      }
+    }
+    return result;
+  }
+
+  int _byte(dynamic value) {
+    final n = value is num ? value.toDouble() : 0.0;
+    final scaled = n <= 1.5 ? n * 255.0 : n;
+    return scaled.round().clamp(0, 255);
+  }
+}
