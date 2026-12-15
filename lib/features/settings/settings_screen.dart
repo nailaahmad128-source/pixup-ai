@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/theme_provider.dart';
@@ -53,8 +54,11 @@ class SettingsScreen extends StatelessWidget {
                 leading: Icon(Icons.share_rounded, color: scheme.primary),
                 title: const Text('Share App'),
                 trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Share.share(
-                  'Check out ${AppConstants.appName} — an amazing AI photo & video enhancer!\n${AppConstants.playStoreUrl}',
+                onTap: () => SharePlus.instance.share(
+                  ShareParams(
+                    text:
+                        'Check out ${AppConstants.appName} — an amazing AI photo & video enhancer!\n${AppConstants.playStoreUrl}',
+                  ),
                 ),
               ),
             ],

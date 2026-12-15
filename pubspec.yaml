@@ -4,7 +4,7 @@ publish_to: 'none'
 version: 1.1.0+2
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: '>=3.10.0 <4.0.0'
 
 dependencies:
   onnxruntime_plus: ^1.5.0
@@ -23,7 +23,7 @@ dependencies:
 
   # Save & share
   gal: ^2.3.0
-  share_plus: ^10.0.0
+  share_plus: ^13.3.1
   path_provider: ^2.1.4
 
   # Persistence

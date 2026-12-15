@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:gal/gal.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
@@ -31,9 +32,8 @@ class MediaService {
   }
 
   Future<void> shareFile(File file, {String? text}) async {
-    // `share_plus: ^10.0.0` (see pubspec.yaml) predates the SharePlus /
-    // ShareParams instance API introduced in share_plus 11 — on 10.x the
-    // static `Share.shareXFiles` is the correct entry point.
-    await Share.shareXFiles([XFile(file.path)], text: text);
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(file.path)], text: text),
+    );
   }
 }
