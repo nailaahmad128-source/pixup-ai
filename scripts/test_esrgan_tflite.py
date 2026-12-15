@@ -120,10 +120,10 @@ else:
 if image_data is not None:
     image_data = image_data.astype(np.float32)
     low, high = float(image_data.min()), float(image_data.max())
-    if low >= -1.1 and high <= 1.1:
-        image_data = (image_data + 1.0) * 127.5
-    elif low >= 0 and high <= 1.1:
+    if low >= 0.0 and high <= 1.1:
         image_data = image_data * 255.0
+    elif low >= -1.1 and high <= 1.1:
+        image_data = (image_data + 1.0) * 127.5
     image_data = np.clip(image_data, 0, 255).astype(np.uint8)
     Image.fromarray(image_data, "RGB").save(OUT / "model-output.png")
     print("OUTPUT_IMAGE: model-output.png")
