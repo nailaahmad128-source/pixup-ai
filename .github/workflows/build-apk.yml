@@ -32,6 +32,10 @@ jobs:
       - name: Analyze project
         run: flutter analyze --no-fatal-warnings --no-fatal-infos || true
 
+      - name: Inspect ONNX Runtime Gradle
+        run: |
+          find "$HOME/.pub-cache" -path '*onnxruntime_plus*/android/build.gradle*' -type f -print -exec sed -n '1,180p' {} \;
+
       - name: Build APK
         run: flutter build apk --release
 
