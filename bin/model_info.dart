@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:tflite_flutter/tflite_flutter.dart';
+import 'package:flutter_litert/flutter_litert.dart';
 
 void main() {
   final file = File('assets/models/ESRGAN.tflite');
