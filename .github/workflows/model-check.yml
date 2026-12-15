@@ -1,0 +1,35 @@
+name: PixUp Model Diagnostics
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect ONNX model
+        run: |
+          python -m pip install onnx
+          python - <<'PY'
+          import onnx
+          from pathlib import Path
+
+          p = Path("assets/models/realesrgan_x4.onnx")
+          print("MODEL SIZE:", p.stat().st_size)
+          print("MODEL SHA256:")
+          import hashlib
+          print(hashlib.sha256(p.read_bytes()).hexdigest())
+
+          model = onnx.load(str(p), load_external_data=False)
+          print("IR VERSION:", model.ir_version)
+          print("OPSETS:", [(x.domain, x.version) for x in model.opset_import])
+
+          for item in model.graph.input:
+              print("INPUT:", item.name, item.type.tensor_type)
+          for item in model.graph.output:
+              print("OUTPUT:", item.name, item.type.tensor_type)
+          onnx.checker.check_model(model)
+          print("ONNX CHECK: PASSED")
+          PY
