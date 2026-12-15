@@ -29,12 +29,18 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
 
+      - name: Fix ONNX Runtime compile SDK
+        shell: bash
+        run: |
+          PLUGIN_GRADLE=$(find "$HOME/.pub-cache" -path '*/onnxruntime_plus-1.5.0/android/build.gradle' -type f -print -quit)
+          test -n "$PLUGIN_GRADLE"
+          sed -i 's/compileSdkVersion 33/compileSdkVersion 36/' "$PLUGIN_GRADLE"
+          grep -n 'compileSdkVersion' "$PLUGIN_GRADLE"
+          grep -q 'compileSdkVersion 36' "$PLUGIN_GRADLE"
+
       - name: Analyze project
         run: flutter analyze --no-fatal-warnings --no-fatal-infos || true
 
-      - name: Inspect ONNX Runtime Gradle
-        run: |
-          find "$HOME/.pub-cache" -path '*onnxruntime_plus*/android/build.gradle*' -type f -print -exec sed -n '1,180p' {} \;
 
       - name: Build APK
         run: flutter build apk --release
