@@ -1,0 +1,40 @@
+name: PixUp Real AI Model Test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'assets/models/realesrgan_x4.onnx'
+      - 'scripts/test_realesrgan_model.py'
+      - '.github/workflows/model-inference-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test-model:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install inference tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install onnx onnxruntime numpy pillow
+
+      - name: Run actual AI inference
+        run: python scripts/test_realesrgan_model.py
+
+      - name: Upload input and AI output images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixup-model-inference-images
+          path: model-test-output/
+          if-no-files-found: warn
