@@ -36,7 +36,7 @@ class AppConstants {
   // the actual session input name so a compatible export is not tied to one
   // hard-coded graph name.
   static const String realEsrganInputName = 'input.1';
-  static const String realEsrganOutputName = 'output';
+  static const String realEsrganOutputName = '1895';
 
   // Native upscale factor of the bundled model (Real-ESRGAN is typically
   // trained/exported for a fixed 4x factor).
@@ -45,7 +45,7 @@ class AppConstants {
   // Tiling keeps memory bounded on mobile GPUs/CPUs — the image is cut
   // into tileSize x tileSize squares (with tilePad pixels of surrounding
   // context) instead of run through the network all at once.
-  static const int realEsrganTileSize = 128;
+  static const int realEsrganTileSize = 64;
   static const int realEsrganTilePad = 10;
 
   // Very large photos are downsized (preserving aspect ratio) before

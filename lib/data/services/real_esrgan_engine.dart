@@ -14,7 +14,7 @@ import 'ai_enhancement_types.dart';
 /// Real-ESRGAN x4 inference engine.
 ///
 /// The bundled ONNX model is executed locally with ONNX Runtime. Images are
-/// processed in overlapping tiles so large phone photos do not require one
+/// processed in fixed 64x64 tiles so large phone photos do not require one
 /// enormous tensor in memory. The model uses NCHW RGB float32 input in [0, 1]
 /// and returns NCHW RGB output.
 class RealESRGANEngine {
@@ -43,7 +43,9 @@ class RealESRGANEngine {
       if (inputNames.isEmpty || outputNames.isEmpty) {
         throw StateError('Real-ESRGAN model has no inputs or outputs.');
       }
-      print('PIXUP REAL-ESRGAN LOADED: ${inputNames.first} -> ${outputNames.first}');
+      print(
+        'PIXUP REAL-ESRGAN LOADED: ${inputNames.first} -> ${outputNames.first}',
+      );
     } catch (e) {
       _loadFuture = null;
       throw StateError('Failed to load Real-ESRGAN ONNX model: $e');
@@ -59,10 +61,7 @@ class RealESRGANEngine {
     } catch (_) {}
   }
 
-  Future<File> enhance(
-    File inputFile, {
-    ProgressCallback? onProgress,
-  }) async {
+  Future<File> enhance(File inputFile, {ProgressCallback? onProgress}) async {
     final bytes = await inputFile.readAsBytes();
     var source = img.decodeImage(bytes);
     if (source == null) {
@@ -86,10 +85,7 @@ class RealESRGANEngine {
     final enhancedDir = Directory(p.join(dir.path, 'enhanced'));
     await enhancedDir.create(recursive: true);
 
-    final out = File(p.join(
-      enhancedDir.path,
-      '${_uuid.v4()}_enhanced.png',
-    ));
+    final out = File(p.join(enhancedDir.path, '${_uuid.v4()}_enhanced.png'));
     await out.writeAsBytes(img.encodePng(result), flush: true);
     onProgress?.call(1.0);
     return out;
@@ -102,9 +98,8 @@ class RealESRGANEngine {
     await _ensureLoaded();
     final session = _session!;
 
+    final scale = AppConstants.realEsrganScale;
     final tileSize = AppConstants.realEsrganTileSize;
-    final pad = AppConstants.realEsrganTilePad;
-    const scale = 4;
 
     final tilesX = (source.width / tileSize).ceil();
     final tilesY = (source.height / tileSize).ceil();
@@ -116,6 +111,14 @@ class RealESRGANEngine {
       height: source.height * scale,
     );
 
+    final inputName = session.inputNames.first;
+    final outputName = session.outputNames.first;
+
+    if (inputName != AppConstants.realEsrganInputName ||
+        outputName != AppConstants.realEsrganOutputName) {
+      throw StateError('Unexpected model tensors: $inputName -> $outputName');
+    }
+
     for (var ty = 0; ty < tilesY; ty++) {
       for (var tx = 0; tx < tilesX; tx++) {
         final x0 = tx * tileSize;
@@ -123,29 +126,18 @@ class RealESRGANEngine {
         final w = min(tileSize, source.width - x0);
         final h = min(tileSize, source.height - y0);
 
-        final left = min(pad, x0);
-        final top = min(pad, y0);
-        final right = min(pad, source.width - (x0 + w));
-        final bottom = min(pad, source.height - (y0 + h));
-        final tileW = w + left + right;
-        final tileH = h + top + bottom;
-
-        // The dynamic Real-ESRGAN ONNX export accepts arbitrary H/W, so the
-        // tile can keep its native dimensions and the overlap is cropped from
-        // the result before compositing.
-        final input = _toNchw(source, x0 - left, y0 - top, tileW, tileH);
-        final inputValue = OrtValueTensor.createTensorWithDataList(
-          input,
-          [1, 3, tileH, tileW],
-        );
+        final input = _toNchw(source, x0, y0, tileSize, tileSize);
+        final inputValue = OrtValueTensor.createTensorWithDataList(input, [
+          1,
+          3,
+          tileSize,
+          tileSize,
+        ]);
         final runOptions = OrtRunOptions();
 
         List<OrtValue?>? outputs;
         try {
-          outputs = await session.runAsync(
-            runOptions,
-            {_session!.inputNames.first: inputValue},
-          );
+          outputs = await session.runAsync(runOptions, {inputName: inputValue});
         } finally {
           inputValue.release();
           runOptions.release();
@@ -159,19 +151,28 @@ class RealESRGANEngine {
         }
 
         try {
-          final value = outputs.first!;
-          final raw = value.value;
-          final enhanced = _outputToImage(raw as List, scale);
+          final raw = outputs.first!.value;
+          if (raw is! List) {
+            throw StateError('Model output is not a tensor list.');
+          }
 
-          final cropX = left * scale;
-          final cropY = top * scale;
+          final enhanced = _outputToImage(raw);
+          if (enhanced.width != tileSize * scale ||
+              enhanced.height != tileSize * scale) {
+            throw StateError(
+              'Unexpected output: ${enhanced.width}x${enhanced.height}; '
+              'expected 256x256.',
+            );
+          }
+
           final cropped = img.copyCrop(
             enhanced,
-            x: cropX,
-            y: cropY,
+            x: 0,
+            y: 0,
             width: w * scale,
             height: h * scale,
           );
+
           img.compositeImage(
             output,
             cropped,
@@ -202,28 +203,36 @@ class RealESRGANEngine {
     final r = List.generate(
       height,
       (yy) => List.generate(width, (xx) {
-        final px = source.getPixel(x + xx, y + yy);
+        final sx = (x + xx).clamp(0, source.width - 1).toInt();
+        final sy = (y + yy).clamp(0, source.height - 1).toInt();
+        final px = source.getPixel(sx, sy);
         return px.r.toDouble() / 255.0;
       }),
     );
     final g = List.generate(
       height,
       (yy) => List.generate(width, (xx) {
-        final px = source.getPixel(x + xx, y + yy);
+        final sx = (x + xx).clamp(0, source.width - 1).toInt();
+        final sy = (y + yy).clamp(0, source.height - 1).toInt();
+        final px = source.getPixel(sx, sy);
         return px.g.toDouble() / 255.0;
       }),
     );
     final b = List.generate(
       height,
       (yy) => List.generate(width, (xx) {
-        final px = source.getPixel(x + xx, y + yy);
+        final sx = (x + xx).clamp(0, source.width - 1).toInt();
+        final sy = (y + yy).clamp(0, source.height - 1).toInt();
+        final px = source.getPixel(sx, sy);
         return px.b.toDouble() / 255.0;
       }),
     );
-    return [[r, g, b]];
+    return [
+      [r, g, b],
+    ];
   }
 
-  img.Image _outputToImage(List nested, int scale) {
+  img.Image _outputToImage(List nested) {
     dynamic value = nested;
     while (value is List && value.length == 1) {
       value = value[0];
@@ -239,13 +248,9 @@ class RealESRGANEngine {
       throw StateError('Unexpected Real-ESRGAN output layout.');
     }
 
-    final isNchw = value.length == 3 &&
-        first.isNotEmpty &&
-        first[0] is List;
+    final isNchw = value.length == 3 && first.isNotEmpty && first[0] is List;
 
-    final result = isNchw
-        ? _fromNchw(value)
-        : _fromNhwc(value);
+    final result = isNchw ? _fromNchw(value) : _fromNhwc(value);
 
     if (result.width == 0 || result.height == 0) {
       throw StateError('Empty Real-ESRGAN output.');
