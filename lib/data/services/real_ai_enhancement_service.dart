@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'ai_enhancement_types.dart';
 import 'ffmpeg_video_enhancer.dart';
-import 'real_esrgan_engine.dart';
+import 'litert_esrgan_engine.dart';
 
 /// Main enhancement service used by the UI.
 ///
@@ -19,7 +19,7 @@ class RealAIEnhancementService implements AIEnhancementService {
     ProgressCallback? onProgress,
   }) async {
     onProgress?.call(0.02);
-    final result = await RealESRGANEngine.instance.enhance(
+    final result = await LiteRTEsrganEngine.instance.enhance(
       input,
       onProgress: (p) => onProgress?.call(0.05 + p * 0.93),
     );
