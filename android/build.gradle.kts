@@ -1,3 +1,5 @@
+import com.android.build.api.dsl.LibraryExtension
+
 allprojects {
     repositories {
         google()
@@ -14,6 +16,18 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(":app")
+}
+
+// Keep onnxruntime_plus compatible with AndroidX AAR metadata.
+subprojects {
+    afterEvaluate {
+        if (name == "onnxruntime_plus" &&
+            plugins.hasPlugin("com.android.library")) {
+            extensions.configure<LibraryExtension> {
+                compileSdk = 36
+            }
+        }
+    }
 }
 
 tasks.register<Delete>("clean") {
