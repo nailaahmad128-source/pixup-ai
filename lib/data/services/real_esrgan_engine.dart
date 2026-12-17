@@ -100,9 +100,15 @@ class RealESRGANEngine {
 
     final scale = AppConstants.realEsrganScale;
     final tileSize = AppConstants.realEsrganTileSize;
+    final pad = AppConstants.realEsrganTilePad;
 
-    final tilesX = (source.width / tileSize).ceil();
-    final tilesY = (source.height / tileSize).ceil();
+    if (tileSize <= pad * 2) {
+      throw StateError('Tile size must be greater than twice the overlap.');
+    }
+
+    final stride = tileSize - pad * 2;
+    final tilesX = (source.width + stride - 1) ~/ stride;
+    final tilesY = (source.height + stride - 1) ~/ stride;
     final total = max(1, tilesX * tilesY);
     var done = 0;
 
@@ -121,12 +127,21 @@ class RealESRGANEngine {
 
     for (var ty = 0; ty < tilesY; ty++) {
       for (var tx = 0; tx < tilesX; tx++) {
-        final x0 = tx * tileSize;
-        final y0 = ty * tileSize;
-        final w = min(tileSize, source.width - x0);
-        final h = min(tileSize, source.height - y0);
+        final dstX = tx * stride;
+        final dstY = ty * stride;
+        final validW = min(stride, source.width - dstX);
+        final validH = min(stride, source.height - dstY);
 
-        final input = _toNchw(source, x0, y0, tileSize, tileSize);
+        // Each fixed-size model tile includes surrounding context.
+        // Only its central, non-overlapping region is copied to the result.
+        final input = _toNchw(
+          source,
+          dstX - pad,
+          dstY - pad,
+          tileSize,
+          tileSize,
+        );
+
         final inputValue = OrtValueTensor.createTensorWithDataList(input, [
           1,
           3,
@@ -134,8 +149,8 @@ class RealESRGANEngine {
           tileSize,
         ]);
         final runOptions = OrtRunOptions();
-
         List<OrtValue?>? outputs;
+
         try {
           outputs = await session.runAsync(runOptions, {inputName: inputValue});
         } finally {
@@ -161,23 +176,23 @@ class RealESRGANEngine {
               enhanced.height != tileSize * scale) {
             throw StateError(
               'Unexpected output: ${enhanced.width}x${enhanced.height}; '
-              'expected 256x256.',
+              'expected ${tileSize * scale}x${tileSize * scale}.',
             );
           }
 
           final cropped = img.copyCrop(
             enhanced,
-            x: 0,
-            y: 0,
-            width: w * scale,
-            height: h * scale,
+            x: pad * scale,
+            y: pad * scale,
+            width: validW * scale,
+            height: validH * scale,
           );
 
           img.compositeImage(
             output,
             cropped,
-            dstX: x0 * scale,
-            dstY: y0 * scale,
+            dstX: dstX * scale,
+            dstY: dstY * scale,
           );
         } finally {
           for (final value in outputs) {
@@ -288,8 +303,10 @@ class RealESRGANEngine {
   }
 
   int _byte(dynamic value) {
-    final n = value is num ? value.toDouble() : 0.0;
-    final scaled = n <= 1.5 ? n * 255.0 : n;
-    return scaled.round().clamp(0, 255);
+    if (value is! num || !value.isFinite) {
+      throw StateError('Real-ESRGAN returned a non-finite pixel value.');
+    }
+    final normalized = value.toDouble().clamp(0.0, 1.0);
+    return (normalized * 255.0).round().clamp(0, 255);
   }
 }
